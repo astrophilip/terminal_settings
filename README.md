@@ -14,7 +14,7 @@
 | `claude/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `claude/cost-refresh.py` | `~/.claude/cost-refresh.py` (same directory as the status line script) |
 | `claude/pricing.json` | `~/.claude/pricing.json` (same directory; update when API prices change) |
-| `claude/skills/fresh/` | `~/.claude/skills/fresh/` (copy the whole folder, `.claude-plugin/` and `hooks/` included; `/fresh` saves a handoff to `~/.handoffs/<project>/`, clears and carries on; the folder is also a Claude Code plugin that runs the clear, loaded at the next start; without it, type `/clear`, then `/fresh resume`) |
+| `claude/skills/fresh/` | `~/.claude/skills/fresh/` (copy the whole folder, hidden `.claude-plugin/` too; `/fresh` saves a handoff to `~/.handoffs/<project>/`, clears and carries on) |
 | `bash/.bash_profile` | `~/.bash_profile` |
 | `bash/.bashrc` | `~/.bashrc` (just sources `~/.bash_profile`) |
 | `bash/.bash_aliases` | `~/.bash_aliases` |
@@ -32,7 +32,7 @@ The herdr prefix is `ctrl+space`. macOS binds that to "Select the previous input
 
 ## herdr-app: pasted images
 
-Images pasted into an agent with `cmd-v` show in a "Pasted" section under Agents in the sidebar, newest first; click one for a full-size view. An image goes away after the agent's third prompt since the paste or when the agent ends, and at most 20 are kept. They're saved in `~/.config/herdr-app/pasted-images/`. macOS only (`osascript`, `sips`); needs `jq`.
+Images pasted into an agent with `cmd-v` show in a "Pasted" section under Agents in the sidebar, newest first; click one for a full-size view. An image goes away when you click the × that shows on hover, after the agent's third prompt since the paste or when the agent ends, and at most 20 are kept. They're saved in `~/.config/herdr-app/pasted-images/`. macOS only (`osascript`, `sips`); needs `jq`.
 
 Copy the folders in `herdr-app/mods/` to `~/.config/herdr-app/mods/` and `paste-catch.sh` and `prompt-count.sh` from `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`. Copy each `mod.json` before its `main.js`; otherwise the app docks the mod into the shown layout. Then add to `keys.json` under `"terminal"`:
 
