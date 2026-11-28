@@ -10,8 +10,6 @@
 | `herdr/scripts/split-pane.sh` | `~/.config/herdr/scripts/split-pane.sh` (new pane on `prefix+n` or `alt+shift+n`, `cmd+shift+n` on macOS; first split right, later ones stacked on the right) |
 | `herdr/scripts/annotate-pane.sh` | `~/.config/herdr/scripts/annotate-pane.sh` (review pane on `prefix+o` / `prefix+shift+o`, also on `alt+shift+o` (newest reply) / `alt+shift+0` (picker), `cmd+shift+o` / `cmd+shift+0` on macOS; placed like `split-pane.sh`) |
 | `herdr/scripts/herdr-shim.sh` | `~/.config/herdr/scripts/herdr-shim.sh` (used by `annotate-pane.sh`) |
-| `herdr/scripts/show-image.sh` | `~/.config/herdr/scripts/show-image.sh` (opens an image in a new pane placed like `split-pane.sh`, keeping focus where it was; Claude uses it for plots) |
-| `herdr/scripts/image-view.py` | `~/.config/herdr/scripts/image-view.py` (the viewer `show-image.sh` runs: chafa kitty graphics, redraws on resize, closes on `q` and puts the file name in the pane title; needs `chafa` and `python3`) |
 | `codex/config-snippet.toml` | merge into `~/.codex/config.toml` (Windows: `%USERPROFILE%\.codex\config.toml`) |
 | `claude/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `claude/cost-refresh.py` | `~/.claude/cost-refresh.py` (same directory as the status line script) |
@@ -35,7 +33,7 @@ The herdr prefix is `ctrl+space`. macOS binds that to "Select the previous input
 
 Images pasted into an agent with `cmd-v` show in a "Pasted" section under Agents in the sidebar, newest first; click one for a full-size view. An image goes away after the agent's third prompt since the paste or when the agent ends, and at most 20 are kept. They're saved in `~/.config/herdr-app/pasted-images/`. macOS only (`osascript`, `sips`); needs `jq`.
 
-Copy the folders in `herdr-app/mods/` to `~/.config/herdr-app/mods/` and the two scripts in `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`. Copy each `mod.json` before its `main.js`; otherwise the app docks the mod into the shown layout. Then add to `keys.json` under `"terminal"`:
+Copy the folders in `herdr-app/mods/` to `~/.config/herdr-app/mods/` and `paste-catch.sh` and `prompt-count.sh` from `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`. Copy each `mod.json` before its `main.js`; otherwise the app docks the mod into the shown layout. Then add to `keys.json` under `"terminal"`:
 
 ```json
 "cmd-v": "paste-catch.paste"
@@ -51,6 +49,14 @@ and to the shown layout (a copy of `layouts/main.json`) a block after `agents` i
 `cmd-v` pastes only in layouts that have the `paste-catch` block. To undo, set `"cmd-v": "terminal.paste"`.
 
 Tests: `python -m unittest discover -s herdr-app/scripts/tests -p 'test_*.py'` (needs Pillow) and `node --test herdr-app/scripts/tests/pasted_logic.test.mjs`.
+
+## herdr-app: image side pane
+
+`show-image.sh IMAGE`, run in a herdr-app terminal, shows the image in a pane beside it and keeps focus where it was; Claude uses it for plots. Each tab gets one viewer, and later images join it. In the viewer, ←/→ or a click on the bottom row flips, `x` drops the shown image and `q` closes it; the file name goes in the pane title. Needs `chafa`, `jq` and `python3`.
+
+Copy `show-image.sh` and `image-view.py` from `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`.
+
+Tests: `python -m unittest discover -s herdr-app/scripts/tests -p 'test_image_view.py'` (the pty tests need `chafa`).
 
 ## Bash
 
