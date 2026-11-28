@@ -31,6 +31,27 @@ Restart Windows Terminal after adding the fragment.
 
 The herdr prefix is `ctrl+space`. macOS binds that to "Select the previous input source" by default and swallows it before it reaches the terminal, so turn it off in System Settings → Keyboard → Keyboard Shortcuts… → Input Sources.
 
+## herdr-app: pasted images
+
+Images pasted into an agent with `cmd-v` show in a "Pasted" section under Agents in the sidebar, newest first; click one for a full-size view. An image goes away after the agent's third prompt since the paste or when the agent ends, and at most 20 are kept. They're saved in `~/.config/herdr-app/pasted-images/`. macOS only (`osascript`, `sips`); needs `jq`.
+
+Copy the folders in `herdr-app/mods/` to `~/.config/herdr-app/mods/` and the two scripts in `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`. Copy each `mod.json` before its `main.js`; otherwise the app docks the mod into the shown layout. Then add to `keys.json` under `"terminal"`:
+
+```json
+"cmd-v": "paste-catch.paste"
+```
+
+and to the shown layout (a copy of `layouts/main.json`) a block after `agents` in `sidebar-lists`, and one last in `work`:
+
+```json
+{ "id": "pasted", "type": "block", "content": { "mod": "pasted" }, "size": { "px": 0 } }
+{ "id": "paste-catch", "type": "block", "content": { "mod": "paste-catch" }, "size": { "px": 0 } }
+```
+
+`cmd-v` pastes only in layouts that have the `paste-catch` block. To undo, set `"cmd-v": "terminal.paste"`.
+
+Tests: `python -m unittest discover -s herdr-app/scripts/tests -p 'test_*.py'` (needs Pillow) and `node --test herdr-app/scripts/tests/pasted_logic.test.mjs`.
+
 ## Bash
 
 Based on [mac-settings](https://github.com/kevinyswong/mac-settings) dotfiles, including the Solarized git-aware prompt.
