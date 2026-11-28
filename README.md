@@ -14,6 +14,7 @@
 | `claude/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `claude/cost-refresh.py` | `~/.claude/cost-refresh.py` (same directory as the status line script) |
 | `claude/pricing.json` | `~/.claude/pricing.json` (same directory; update when API prices change) |
+| `claude/skills/fresh/` | `~/.claude/skills/fresh/` (copy `SKILL.md` and `fresh-clear.sh`; `/fresh` saves `HANDOFF.md`, clears and carries on; the clear is automatic in herdr-app and needs `jq`) |
 | `bash/.bash_profile` | `~/.bash_profile` |
 | `bash/.bashrc` | `~/.bashrc` (just sources `~/.bash_profile`) |
 | `bash/.bash_aliases` | `~/.bash_aliases` |
