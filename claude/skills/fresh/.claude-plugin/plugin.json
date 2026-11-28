@@ -1,0 +1,5 @@
+{
+  "name": "fresh",
+  "version": "0.1.0",
+  "description": "Last step of /fresh: runs /clear, then /fresh resume, once the turn ends"
+}

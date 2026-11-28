@@ -7,39 +7,46 @@ argument-hint: "[note] | resume [note]"
 
 If the argument is `resume`, or starts with `resume` and a space, follow **Resume**; any text after `resume` is an instruction for the resumed session and wins where it differs from the handoff. Otherwise follow **Save**; any argument is an extra instruction for this save, such as what to stress or what the next session should do first.
 
+`/fresh` is `/compact` that leaves a trail. The next session starts with no memory of this one, yet must carry on as if it were the same conversation: what the user is after and why, what just happened, and what the user last said. The user is waiting, so be quick: few tool calls, and write the handoff once.
+
+## Handoff folder
+
+`~/.handoffs/<project>/` holds `current.md` (the newest handoff), `archive/` (older handoffs, never edited) and `trail.md` (one line per save and pickup). `fresh.sh` in this skill's base directory manages them; run it from the session's primary working directory.
+
 ## Save
 
-1. Handoff path: `HANDOFF.md` at the top level of the git repo (`git -C "<dir>" rev-parse --show-toplevel`, `<dir>` being the session's primary working directory, where Claude was started, not the shell's current directory), or in that directory outside git.
-2. Background agents and shell commands keep running through `/clear`. For each one still running, decide:
-   - **Keeps running** if it needs nothing more from this conversation and writes its result to a file, log or commit. Record in the handoff what it is, where its result lands, how to tell it finished, and what to do with it.
-   - **Stops** otherwise, e.g. a subagent whose only output is the report it returns. Wait for it, or tell it to finish its current item, write its progress to a named file and stop. Record what stopped and where its progress is.
-
-   Launch nothing new.
-3. The handoff is how the next session, which starts with no memory of this one, gets the context to carry on. Write it for a reader who has only this file. If the file exists, read all of it, then rewrite the whole file:
-   - The first line is `# Handoff (updated YYYY-MM-DD)`, with the date of this save. The second is `Saved by session ${CLAUDE_SESSION_ID}; transcript <path>`, the path that `ls ~/.claude/projects/*/${CLAUDE_SESSION_ID}.jsonl` prints.
-   - `## Next session: start here`: state (branch, last commit, uncommitted changes); what this session finished; the exact next step and how to tell it worked; anything waiting on the user, with questions quoted word for word; the files and commands the next step needs. Include unfinished todo items.
-   - Keep only what the current work needs. Cut whatever is finished, out of date or no longer relevant, whole sections included.
-   - When the file covers several separate projects, give each one still going a short section that names the session that last worked on it. Leave the ones this session didn't touch as they are, unless you know they're done.
-   - Keep it short. No secrets.
-4. In a git repo, run these from the top level (`git -C "<top>" ...`, with `<top>` the top level found in step 1). If `git ls-files --error-unmatch HANDOFF.md` fails (untracked) and `git check-ignore -q HANDOFF.md` fails (not ignored), create the directory of the file `git -C "<top>" rev-parse --path-format=absolute --git-path info/exclude` prints if it's missing, then append `/HANDOFF.md` to that file. Say that you did. Never touch `.gitignore`.
-5. Only after `HANDOFF.md` is written, run the ready check:
+1. Background agents and shell commands keep running through `/clear`. Let one keep running only if it needs nothing more from this conversation and writes its result to a file, log or commit; note what it is, where its result lands and what to do with it. Stop the rest, or have them write their progress to a named file first. Launch nothing new.
+2. Save in one shell call, with the handoff body on stdin:
 
    ```
-   [ -n "$HC_TERMINAL_ID" ] && command -v hc >/dev/null && command -v jq >/dev/null && hc get "$HC_TERMINAL_ID" --json | jq -e '.status.state' >/dev/null
+   bash <base directory>/fresh.sh save ${CLAUDE_SESSION_ID} <<'EOF'
+   Note: <the argument to /fresh, or none>
+
+   ## Where we are
+   …
+   EOF
    ```
 
-   If it succeeds, make the last tool call of the turn, a plain Bash call ending in `&` (not the Bash tool's background option):
+   The script archives the old `current.md`, writes the header (time, session, transcript, project, git), copies each section whose body is just `keep` from the old handoff, and logs the save in `trail.md`. Write for a reader who has only this file, under 60 lines, with no secrets. The sections, in this order:
+   - `## Where we are`: a few plain sentences: what the user is after and why, in their words where possible; what this session did; what was going on right before `/fresh`.
+   - `## Latest messages`: the user's last five or so messages word for word, oldest first, plus any earlier one still unanswered, marked `(not answered)`. Cut long ones with `[…]`. A pasted image shows as `[Image #N]`; add a few words on what it showed. The rest is in the transcript.
+   - `## Next step`: tied to the user's latest request, quoting it, and how to tell it worked.
+   - `## Open questions`: each with why it matters and the date raised. Drop any no longer live.
+   - `## Files`: up to five worth re-reading, each with why.
+   - `## Running in the background`: from step 1, or none.
+   - `## Other work`: one line for each other piece of work still going, with the archive file that holds its detail.
 
-   ```
-   nohup bash "<base dir>/fresh-clear.sh" "$HC_TERMINAL_ID" > "${TMPDIR:-/tmp}/fresh-$HC_TERMINAL_ID.log" 2>&1 &
-   ```
-
-   `<base dir>` is the base directory of this skill. Then end the turn with one line: `Handoff saved to <path>; clearing and picking up from it.` Make no tool calls after the launch; a permission prompt would hold the clear. If the launch is refused or fails, end with the step 6 line instead.
-6. If the ready check fails, end with: `Handoff saved to <path>. Type /clear, then /fresh resume.`
+   Always write the first three. Write `keep` for a later one only if this session read the old handoff and every line of that section is still true; otherwise write it whole, carrying forward only what the work still needs. A section is kept or rewritten whole, never added to. If the script warns, fix what it names.
+3. Add any message the user sent during the save to `## Latest messages`, marked `(sent during the save; not answered)`.
+4. If the tool `mcp__fresh__clear` is in your tool list, call it as the last tool call of the turn; it runs `/clear`, then `/fresh resume`, once the turn ends. End with one line: `Handoff saved to <folder>/current.md; clearing and picking up from it.` If the tool is missing or fails, end with: `Handoff saved to <folder>/current.md. Type /clear, then /fresh resume.`
 
 ## Resume
 
-1. Read `HANDOFF.md` (same path rule, `<top>` from the session's primary working directory). If it's missing, say so and stop. Act on the `## Next session: start here` section; other sections are background. The second line names the session that wrote it; search that transcript only when the handoff leaves out something you need.
-2. Run `git status --short`, `git branch --show-current` and `git log --oneline -20`. If the branch differs from the handoff, or its last commit isn't in the log, say what differs and ask before acting. A later commit is not a reason to stop. For other differences, say what differs before doing anything else.
-3. If the handoff says it's waiting on the user, ask that, quoting it, and stop, unless the text after `resume` answers it.
-4. Otherwise, name the next step in one line and do it. Don't redo work the handoff marks done.
+1. In one shell call, run `bash <base directory>/fresh.sh resume ${CLAUDE_SESSION_ID}`. It prints `current.md`, logs the pickup in `trail.md`, and shows the git branch, status and last ten commits. If there's no handoff, say so and stop. If the branch differs from the handoff, or its last commit isn't in the log, say so and ask before acting.
+2. Reply now, before reading anything else, unless you can't say what the user is after and why; then read their messages in the writer's transcript first. Reply with:
+   - a few lines on what we're doing and why, and where it stands;
+   - an answer to each unanswered message, reading a file only when an answer needs it;
+   - the open questions;
+   - the next step you propose.
+
+   Then wait for the user's go-ahead, unless the text after `resume` says to carry on.
