@@ -1,10 +1,10 @@
 // Sidebar section: images pasted into agents, newest first, each at the inner width.
-// Opened with props.file, the full-size view of one image instead.
+// A click opens the full-size view (mods/image-pop).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { layout, run, theme, appHome, checking, openOverlay, closeOverlay, props, watchFolder, settings, exec } from "herdr";
+import { layout, run, theme, appHome, checking, openOverlay, watchFolder, settings, exec } from "herdr";
 import * as fs from "fs/promises";
-import { parseEntries, parseCounts, toDrop, fit, sizes, heightPlan, uniqueImages, leftovers, dragged } from "./logic.js";
+import { parseEntries, parseCounts, toDrop, sizes, heightPlan, uniqueImages, leftovers, dragged } from "./logic.js";
 
 const HEIGHT = "pasted.height"; // the user's dragged height, layout px
 
@@ -19,7 +19,6 @@ function find(node, id) {
 
 export default class extends View {
   init(_props, cx) {
-    if (props()?.file) return;
     this.dir = appHome() + "/pasted-images";
     this.entries = [];
     this.ok = false; // true after a good folder read
@@ -134,53 +133,15 @@ export default class extends View {
   }
 
   open(e) {
-    // The whole window: view() draws its own backdrop and card.
+    // The whole window: image-pop draws its own backdrop and card.
     openOverlay({
-      mod: "pasted",
+      mod: "image-pop",
       kind: "dialog",
       frame: "none",
       width: 1,
       height: 1,
       props: { file: e.file, w: e.width, h: e.height },
     });
-  }
-
-  // The image on a card over a dark backdrop; Esc or a click beside it closes.
-  view(p) {
-    const t = theme();
-    const root = v_flex()
-      .id("view")
-      .size_full()
-      .items_center()
-      .justify_center()
-      .bg("#000000b3")
-      .on_size_change((size, cx) => {
-        // Window px to layout px.
-        const z = Number(settings()?.zoom) || 1;
-        const w = size.width / z, h = size.height / z;
-        if (this.box && this.box.w === w && this.box.h === h) return;
-        this.box = { w, h };
-        cx.notify();
-      })
-      .on_click(() => closeOverlay(p.overlay));
-    if (!this.box || !(p.w > 0) || !(p.h > 0)) return root;
-    // Room for the image: 40 px margins, 8 px padding and the 1 px border.
-    const room = (n) => n - 2 * (40 + 8 + 1);
-    const s = fit(p.w, p.h, room(this.box.w), room(this.box.h));
-    return root.child(
-      v_flex()
-        .id("card")
-        .flex_none()
-        .p(8)
-        .bg(t.popover)
-        .border_1()
-        .border_color(t.input)
-        .rounded(10)
-        .shadow_lg()
-        // A press on the card never reaches the backdrop's click.
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(image(p.file).w(s.w).h(s.h).rounded(4)),
-    );
   }
 
   // image() takes no pointer handlers (gpui-kit.d.ts): a div of the image's size gets the click.
@@ -238,8 +199,6 @@ export default class extends View {
   }
 
   render(cx) {
-    const p = props();
-    if (p?.file) return this.view(p);
     const t = theme();
     const root = layout();
     const node = find(root, "pasted");

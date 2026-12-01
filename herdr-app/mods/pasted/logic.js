@@ -54,7 +54,7 @@ export function toDrop(entries, counts) {
   return drop;
 }
 
-// Scale to fit within maxW x maxH, never up, rounded.
+// Scale to fit within maxW x maxH, never up, rounded. Same as fit() in mods/image-pop/logic.js.
 export function fit(w, h, maxW, maxH) {
   const k = Math.min(1, maxW / w, maxH / h);
   return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };

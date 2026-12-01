@@ -49,13 +49,13 @@ and to the shown layout (a copy of `layouts/main.json`) a block after `agents` i
 
 `cmd-v` pastes only in layouts that have the `paste-catch` block. To undo, set `"cmd-v": "terminal.paste"`.
 
-Tests: `python -m unittest discover -s herdr-app/scripts/tests -p 'test_*.py'` (needs Pillow) and `node --test herdr-app/scripts/tests/pasted_logic.test.mjs`.
+Tests: `python -m unittest discover -s herdr-app/scripts/tests -p 'test_*.py'` (needs Pillow) and `node --test herdr-app/scripts/tests/*.test.mjs`.
 
 ## herdr-app: image side pane
 
-`show-image.sh IMAGE`, run in a herdr-app terminal, shows the image in a pane beside it and keeps focus where it was; Claude uses it for plots. Each tab gets one viewer, and later images join it. In the viewer, ←/→ or a click on the bottom row flips, `x` drops the shown image and `q` closes it; the file name goes in the pane title. Needs `chafa`, `jq` and `python3`.
+`show-image.sh IMAGE`, run in a herdr-app terminal, shows the image in a pane beside it and keeps focus where it was; Claude uses it for plots. Each tab gets one viewer, and later images join it. In the viewer, ←/→ or a click on the ❮ ❯ buttons flips, `x` or the `x remove` button drops the shown image and `q` closes it; a hovered button's outline lights up. A click on the image opens it full size in the same popup as the pasted images (the `image-pop` mod, through a copy in `~/.config/herdr-app/popup-image/`). The file name goes in the pane title. Needs `chafa`, `jq` and `python3`.
 
-Copy `show-image.sh` and `image-view.py` from `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`.
+Copy `show-image.sh` and `image-view.py` from `herdr-app/scripts/` to `~/.config/herdr-app/scripts/`, and the `image-pop` folder from `herdr-app/mods/` to `~/.config/herdr-app/mods/` (its `mod.json` first).
 
 Tests: `python -m unittest discover -s herdr-app/scripts/tests -p 'test_image_view.py'` (the pty tests need `chafa`).
 

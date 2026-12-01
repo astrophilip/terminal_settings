@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseEntries, parseCounts, toDrop, fit, sizes } from '../../mods/pasted/logic.js';
 import * as logic from '../../mods/pasted/logic.js';
+import * as pop from '../../mods/image-pop/logic.js';
 
 const meta = (t, extra = {}) => {
   const id = extra.id ?? `${t}-001`;
@@ -113,14 +114,17 @@ test('leftovers: a future epoch is never old', () => {
   assert.deepEqual(logic.leftovers(['2000-000.png', '.tmp-2000-1.png', '2000-000.sessions'], 1000 * 1000), []);
 });
 
-test('fit never upscales', () => {
-  assert.deepEqual(fit(100, 50, 207, 180), { w: 100, h: 50 });
-  assert.deepEqual(fit(2000, 1000, 207, 180), { w: 207, h: 104 });
-});
+// The same checks on both copies of fit().
+for (const [name, f] of [['pasted', fit], ['image-pop', pop.fit]]) {
+  test(`fit (${name}) never upscales`, () => {
+    assert.deepEqual(f(100, 50, 207, 180), { w: 100, h: 50 });
+    assert.deepEqual(f(2000, 1000, 207, 180), { w: 207, h: 104 });
+  });
 
-test('fit clamps to at least 1', () => {
-  assert.deepEqual(fit(2000, 1, 207, 180), { w: 207, h: 1 });
-});
+  test(`fit (${name}) clamps to at least 1`, () => {
+    assert.deepEqual(f(2000, 1, 207, 180), { w: 207, h: 1 });
+  });
+}
 
 test('parseEntries same time sorted by id descending', () => {
   const texts = [meta(5, { id: '5-001' }), meta(5, { id: '5-002' })].map((m) => JSON.stringify(m));

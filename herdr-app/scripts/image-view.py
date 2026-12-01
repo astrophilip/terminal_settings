@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Image viewer for a terminal pane: chafa kitty graphics, sized to the pane.
 
-←/→ or a click on ‹ › flips, x drops the shown image, q quits. The file name goes in the
-pane title. Needs chafa.
+←/→ or a click on ❮ ❯ flips, x drops the shown image, q quits, a click on the image opens it
+in herdr-app's image-pop popup. The file name goes in the pane title. Needs chafa.
 """
 USAGE = """\
 usage: image-view.py [--fifo FIFO] IMAGE...
@@ -29,11 +29,19 @@ RESIZE_SETTLE = 0.12   # seconds without a resize before redrawing
 MUTED_FG = "\x1b[38;2;109;112;132m"
 BRIGHT = "\x1b[38;2;216;218;232m"    # active arrow
 DIM = "\x1b[38;2;58;60;78m"          # arrow at the end
+HOVER = "\x1b[38;2;179;225;167m"            # hovered outline: herdr-app's focused-pane accent
+HOVER_REMOVE = "\x1b[38;2;247;118;142m"     # hovered remove outline: red
 RESET = "\x1b[0m"
 
-# Save title, alt screen, hide cursor, SGR mouse clicks.
-ENTER = "\x1b[22;2t\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
-LEAVE = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[23;2t"
+BOX = "╭─╮│╰╯"      # corners and sides
+FOOTER_ROWS = 3
+REMOVE_LABEL = " x remove "
+POINTER = "\x1b]22;{}\x1b\\"   # mouse pointer shape
+POPUP_DIR = "popup-image"     # in the app home: the popup's copy of the image and request.json
+
+# Save title, alt screen, hide cursor, SGR mouse clicks and motion.
+ENTER = "\x1b[22;2t\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h"
+LEAVE = POINTER.format("default") + "\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l\x1b[23;2t"
 DELETE_IMAGES = "\x1b_Ga=d,d=A\x1b\\"
 
 CSI = re.compile(rb"\x1b\[([0-?]*)[ -/]*([@-~])")
@@ -78,10 +86,14 @@ def parse_input(buf):
             key = KITTY_KEYS.get(params.split(b";")[0])
             if key:
                 out.append((key,))
-        elif final == ord("M") and params.startswith(b"<"):   # SGR mouse press
+        elif final == ord("M") and params.startswith(b"<"):   # SGR mouse press or motion
             fields = params[1:].split(b";")
-            if len(fields) == 3 and all(f.isdigit() for f in fields) and fields[0] == b"0":
-                out.append(("click", int(fields[1]), int(fields[2])))
+            if len(fields) == 3 and all(f.isdigit() for f in fields):
+                button, col, row = map(int, fields)
+                if button == 0:
+                    out.append(("click", col, row))
+                elif button & ~28 == 35:    # motion, no button held, any modifiers
+                    out.append(("move", col, row))
         i = m.end()
     return out, b""
 
@@ -112,26 +124,69 @@ class Stack:
 
 
 def footer(idx, n, cols):
-    """Bottom row "‹    2 / 5    ›   x remove": pieces [(col, text, color)], click zones."""
+    """Boxed "❮  2 / 5  ❯ ... x remove": counter (col, text), buttons [(name, col, label, on)]."""
     counter = f"{idx + 1} / {n}"
-    gap = max(1, min(4, (cols - len(counter) - 2) // 2))   # narrower in narrow panes
-    width = len(counter) + 2 + 2 * gap
-    start = max(1, (cols - width) // 2 + 1)
-    end = min(start + width - 1, cols)
-    parts = [(start, "‹", BRIGHT if idx > 0 else DIM),
-             (start + 1 + gap, counter, MUTED_FG),
-             (end, "›", BRIGHT if idx < n - 1 else DIM)]
-    zones = {"prev": (start - 2, start + 2), "next": (end - 2, end + 2)}
-    hint = "x remove"
-    hint_col = cols - len(hint) - 1
-    if hint_col > end + 3:
-        parts.append((hint_col, hint, MUTED_FG))
-        zones["remove"] = (hint_col, hint_col + len(hint) - 1)
-    return parts, zones
+    pad = max(0, min(2, (cols - len(counter) - 8) // 4))   # slimmer in narrow panes
+    box = 3 + 2 * pad   # sides, glyph, padding
+    gap = max(1, min(3, (cols - len(counter) - 2 * box) // 2))
+    width = 2 * box + 2 * gap + len(counter)
+    if width > cols:
+        return (max(1, (cols - len(counter)) // 2 + 1), counter[:cols]), []
+    start = (cols - width) // 2 + 1
+    side = " " * pad
+    buttons = [("prev", start, side + "❮" + side, idx > 0),
+               ("next", start + width - box, side + "❯" + side, idx < n - 1)]
+    remove_col = cols - len(REMOVE_LABEL) - 2
+    if remove_col > start + width + 1:
+        buttons.append(("remove", remove_col, REMOVE_LABEL, True))
+    return (start + box + gap, counter), buttons
 
 
-def act(stack, action, zones, footer_row):
-    """Apply one action. Returns "quit", "draw" or None."""
+def target(buttons, top, col, row):
+    """What's at col, row: "image" above row top, a switched-on button (rows top..top+2), or None."""
+    if row < top:
+        return "image"
+    if row < top + FOOTER_ROWS:
+        for name, c, label, on in buttons:
+            if on and c <= col <= c + len(label) + 1:
+                return name
+    return None
+
+
+def pointer(hover):
+    """OSC 22: a hand over anything clickable."""
+    return POINTER.format("pointer" if hover else "default")
+
+
+def button_style(name, on, hovered):
+    """(outline color, label color); hover lights only the outline."""
+    if not on:
+        return DIM, DIM
+    label = MUTED_FG if name == "remove" else BRIGHT
+    if hovered:
+        return (HOVER_REMOVE if name == "remove" else HOVER), label
+    return MUTED_FG, label
+
+
+def render_footer(counter, buttons, top, hover):
+    """The bottom rows (none without a counter) with hover's button lit, and the pointer to match."""
+    if not counter:
+        return pointer(hover)
+    out = "".join(f"\x1b[{top + i};1H\x1b[2K" for i in range(FOOTER_ROWS))
+    col, text = counter
+    out += f"\x1b[{top + 1};{col}H{MUTED_FG}{text}{RESET}"
+    tl, h, tr, v, bl, br = BOX
+    for name, c, label, on in buttons:
+        border, fg = button_style(name, on, name == hover)
+        rows = [border + tl + h * len(label) + tr,
+                border + v + fg + label + border + v,
+                border + bl + h * len(label) + br]
+        out += "".join(f"\x1b[{top + i};{c}H{r}{RESET}" for i, r in enumerate(rows))
+    return out + pointer(hover)
+
+
+def act(stack, action, buttons, top):
+    """Apply one action. Returns "quit", "draw", "popup" or None."""
     kind = action[0]
     if kind == "quit":
         return "quit"
@@ -143,11 +198,94 @@ def act(stack, action, zones, footer_row):
         return "draw"
     if kind == "remove":
         return "draw" if stack.remove() else "quit"
-    if kind == "click" and action[2] == footer_row:
-        for name, (c0, c1) in zones.items():
-            if c0 <= action[1] <= c1:
-                return act(stack, (name,), zones, footer_row)
+    if kind == "click":
+        name = target(buttons, top, action[1], action[2])
+        if name == "image":
+            return "popup"
+        if name:
+            return act(stack, (name,), buttons, top)
     return None
+
+
+SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}   # JPEG frame headers
+
+
+def jpeg_size(f):
+    """(width, height) from a JPEG's frame header, or None; f is just past the start marker."""
+    while True:
+        if f.read(1) != b"\xff":
+            return None
+        marker = f.read(1)
+        while marker == b"\xff":                         # fill bytes
+            marker = f.read(1)
+        if not marker or marker in (b"\xd9", b"\xda"):   # the end, or scan data before a frame
+            return None
+        m = marker[0]
+        if m == 0x01 or 0xD0 <= m <= 0xD7:               # no length
+            continue
+        length = struct.unpack(">H", f.read(2))[0]
+        if m in SOF:
+            h, w = struct.unpack(">xHH", f.read(5))
+            return w, h
+        if length < 2:
+            return None
+        f.seek(length - 2, 1)
+
+
+def image_size(path):
+    """(width, height, extension) of a PNG, GIF or JPEG, or None."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+                (w, h), ext = struct.unpack(">II", head[16:24]), "png"
+            elif head[:6] in (b"GIF87a", b"GIF89a"):
+                (w, h), ext = struct.unpack("<HH", head[6:10]), "gif"
+            elif head[:3] == b"\xff\xd8\xff":
+                f.seek(2)
+                size, ext = jpeg_size(f), "jpg"
+                if not size:
+                    return None
+                w, h = size
+            else:
+                return None
+    except (OSError, struct.error):
+        return None
+    return (w, h, ext) if w > 0 and h > 0 else None
+
+
+def app_home():
+    """herdr-app's home, as herdr's appHome(): $HERDR_APP_HOME, else ~/.config/herdr-app."""
+    return os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
+
+
+def popup(path, home, herdr="herdr-app"):
+    """Open path in the image-pop popup, through a copy in home: the herdr-app process, or None."""
+    import json, shutil   # here, not at the top: --send starts quicker
+    size = image_size(path)
+    if not size:
+        return None
+    w, h, ext = size
+    folder = os.path.join(home, POPUP_DIR)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for old in os.listdir(folder):    # the last popup's copy
+            try:
+                os.unlink(os.path.join(folder, old))
+            except OSError:
+                pass
+        name = f"{time.time_ns()}.{ext}"   # new each time, so the app's image cache can't show the last one
+        shutil.copyfile(path, os.path.join(folder, name))
+        tmp = os.path.join(folder, f".request-{os.getpid()}.json")
+        with open(tmp, "w") as f:
+            json.dump({"file": f"{POPUP_DIR}/{name}", "w": w, "h": h}, f)
+        os.replace(tmp, os.path.join(folder, "request.json"))
+        # Not waited for, so the viewer never stalls; the next Popen reaps it.
+        return subprocess.Popen([herdr, "do", "mod.open", json.dumps({"name": "image-pop"})],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
 
 
 def open_fifo(path):
@@ -242,25 +380,25 @@ def chafa_command(path, cols, rows, probe=False):
                f"--view-size={cols}x{max(1, rows - 1)}", path])   # a row for chafa's newline
 
 
-def draw(stack):
-    """Draw image, title and bottom row. Returns (click zones, bottom row)."""
+def draw(stack, mouse=None):
+    """Draw image, title and buttons. Returns (counter, buttons, top button row, hovered)."""
     rows, cols, xpixel, ypixel = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8)))
     n, path = len(stack.images), stack.images[stack.idx]
+    boxed = n > 1 and rows >= FOOTER_ROWS + 2
+    top = rows - FOOTER_ROWS + 1 if boxed else rows + 1
     os.write(1, (DELETE_IMAGES + "\x1b[2J\x1b[1;1H" + title(pane_title(stack))).encode())
     # Straight to the pane, so chafa sees its pixel size; none (herdr-app): probe.
-    done = subprocess.run(chafa_command(path, cols, rows, probe=not (xpixel and ypixel)),
+    done = subprocess.run(chafa_command(path, cols, min(rows, top), probe=not (xpixel and ypixel)),
                           stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
     out = "\x1b[?25l"
     if done.returncode != 0:
         msg = done.stderr.decode(errors="replace").strip() or "chafa failed"
         out += "\x1b[1;2H" + MUTED_FG + msg[: cols - 2] + RESET
-    zones = {}
-    if n > 1:
-        parts, zones = footer(stack.idx, n, cols)
-        out += f"\x1b[{rows};1H\x1b[2K" + "".join(
-            f"\x1b[{rows};{c}H{color}{text}{RESET}" for c, text, color in parts)
+    counter, buttons = footer(stack.idx, n, cols) if boxed else (None, [])
+    hover = target(buttons, top, *mouse) if mouse else None
+    out += render_footer(counter, buttons, top, hover)
     os.write(1, out.encode())
-    return zones, rows
+    return counter, buttons, top, hover
 
 
 def run(stack, fifo_fd=None):
@@ -275,7 +413,8 @@ def run(stack, fifo_fd=None):
             pass
 
     signal.signal(signal.SIGWINCH, on_resize)
-    zones, footer_row = draw(stack)
+    mouse = None     # last reported (col, row)
+    counter, buttons, top, hover = draw(stack)
     watch = [0, wake_r] + ([fifo_fd] if fifo_fd is not None else [])
     pending = None   # redraw time after a resize
     buf = fbuf = b""
@@ -302,12 +441,19 @@ def run(stack, fifo_fd=None):
                 return
             actions, buf = parse_input(buf + data)
             for a in actions:
-                result = act(stack, a, zones, footer_row)
+                if a[0] in ("click", "move"):
+                    mouse = a[1:]
+                result = act(stack, a, buttons, top)
                 if result == "quit":
                     return
+                if result == "popup":
+                    popup(stack.images[stack.idx], app_home())
                 redraw = redraw or result == "draw"
         if redraw:
-            zones, footer_row = draw(stack)
+            counter, buttons, top, hover = draw(stack, mouse)
+        elif mouse and (now := target(buttons, top, *mouse)) != hover:
+            hover = now   # redraw just the buttons and pointer
+            os.write(1, render_footer(counter, buttons, top, hover).encode())
 
 
 def parse_args(argv):

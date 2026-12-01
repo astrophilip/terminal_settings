@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s herdr-app/scripts/tests -p 'test_image_view
 """
 import fcntl
 import importlib.util
+import json
 import os
 import select
 import shutil
@@ -62,7 +63,12 @@ class ParseInput(unittest.TestCase):
 
     def test_release_and_other_buttons_ignored(self):
         self.assertEqual(self.P(b"\x1b[<0;12;30m"), ([], b""))
-        self.assertEqual(self.P(b"\x1b[<35;8;1M"), ([], b""))   # motion: no q, no click
+        self.assertEqual(self.P(b"\x1b[<2;12;30M"), ([], b""))
+        self.assertEqual(self.P(b"\x1b[<32;12;30M"), ([], b""))  # drag
+
+    def test_motion_without_buttons(self):
+        self.assertEqual(self.P(b"\x1b[<35;8;1M"), ([("move", 8, 1)], b""))
+        self.assertEqual(self.P(b"\x1b[<39;8;1M"), ([("move", 8, 1)], b""))   # with shift
 
     def test_malformed_mouse_report_ignored(self):
         self.assertEqual(self.P(b"\x1b[<0;5Mq"), ([("quit",)], b""))
@@ -157,45 +163,111 @@ class Stack(TempImages):
 
 
 class Footer(unittest.TestCase):
-    def test_pieces_and_zones(self):
-        parts, zones = iv.footer(1, 3, 60)
-        self.assertEqual(parts, [(23, "‹", iv.BRIGHT), (28, "2 / 3", iv.MUTED_FG),
-                                 (37, "›", iv.BRIGHT), (51, "x remove", iv.MUTED_FG)])
-        self.assertEqual(zones, {"prev": (21, 25), "next": (35, 39), "remove": (51, 58)})
+    def test_layout(self):
+        counter, buttons = iv.footer(1, 3, 60)
+        self.assertEqual(counter, (28, "2 / 3"))
+        self.assertEqual(buttons, [("prev", 18, "  ❮  ", True), ("next", 36, "  ❯  ", True),
+                                   ("remove", 48, " x remove ", True)])
 
-    def test_arrows_dim_at_the_ends(self):
-        first, _ = iv.footer(0, 3, 60)
-        last, _ = iv.footer(2, 3, 60)
-        self.assertEqual((first[0][2], first[2][2]), (iv.DIM, iv.BRIGHT))
-        self.assertEqual((last[0][2], last[2][2]), (iv.BRIGHT, iv.DIM))
+    def test_arrows_off_at_the_ends(self):
+        _, first = iv.footer(0, 3, 60)
+        _, last = iv.footer(2, 3, 60)
+        self.assertEqual([b[3] for b in first[:2]], [False, True])
+        self.assertEqual([b[3] for b in last[:2]], [True, False])
 
-    def test_narrow_pane(self):
-        parts, zones = iv.footer(0, 2, 12)
-        self.assertEqual(parts[0][0], 1)
-        self.assertEqual(len(parts), 3)
-        self.assertNotIn("remove", zones)
+    def test_narrow_pane_slims_the_arrows_and_drops_remove(self):
+        counter, buttons = iv.footer(0, 2, 20)
+        self.assertEqual(counter, (8, "1 / 2"))
+        self.assertEqual(buttons, [("prev", 1, " ❮ ", False), ("next", 15, " ❯ ", True)])
 
-    def test_right_arrow_stays_on_screen(self):
-        for cols in range(7, 16):
-            parts, zones = iv.footer(0, 2, cols)
-            self.assertLessEqual(parts[2][0], cols, cols)      # ›
-            self.assertLessEqual(zones["next"][0], cols, cols)
+    def test_buttons_stay_on_screen(self):
+        for cols in range(7, 40):
+            (col, text), buttons = iv.footer(0, 2, cols)
+            self.assertLessEqual(col + len(text) - 1, cols, cols)
+            for _, c, label, _ in buttons:
+                self.assertLessEqual(c + len(label) + 1, cols, cols)
 
-    def test_narrow_pane_keeps_spaces_around_the_counter(self):
-        parts, _ = iv.footer(0, 2, 10)
-        self.assertEqual([p[0] for p in parts], [1, 3, 9])   # "‹ 1 / 2 ›"
+    def test_too_narrow_for_buttons_keeps_the_counter(self):
+        self.assertEqual(iv.footer(0, 2, 12), ((4, "1 / 2"), []))
+
+
+BUTTONS = iv.footer(1, 3, 60)[1]   # prev 18-24, next 36-42, remove 48-59
+TOP = 28                            # rows 28-30
+
+
+class Target(unittest.TestCase):
+    def test_above_the_buttons_is_the_image(self):
+        for col, row in [(1, 1), (18, 27), (30, 27), (60, 27)]:
+            self.assertEqual(iv.target(BUTTONS, TOP, col, row), "image", (col, row))
+
+    def test_whole_box_counts(self):
+        self.assertEqual(iv.target(BUTTONS, TOP, 18, 28), "prev")
+        self.assertEqual(iv.target(BUTTONS, TOP, 24, 30), "prev")
+        self.assertEqual(iv.target(BUTTONS, TOP, 42, 29), "next")
+        self.assertEqual(iv.target(BUTTONS, TOP, 59, 29), "remove")
+
+    def test_rest_of_the_bottom_rows_and_below_is_nothing(self):
+        for col, row in [(25, 29), (30, 29), (60, 29), (5, 30), (18, 31)]:   # (30, 29): the counter
+            self.assertIsNone(iv.target(BUTTONS, TOP, col, row), (col, row))
+
+    def test_switched_off_arrow_is_not_a_target(self):
+        self.assertIsNone(iv.target(iv.footer(0, 3, 60)[1], TOP, 20, 29))
+
+    def test_no_bottom_rows_the_whole_pane_is_the_image(self):
+        self.assertEqual(iv.target([], 25, 80, 24), "image")
+
+
+class RenderFooter(unittest.TestCase):
+    def render(self, hover=None, idx=1):
+        counter, buttons = iv.footer(idx, 3, 60)
+        return iv.render_footer(counter, buttons, TOP, hover)
+
+    def test_clears_its_rows_and_draws_rounded_boxes(self):
+        out = self.render()
+        for row in (28, 29, 30):
+            self.assertIn(f"\x1b[{row};1H\x1b[2K", out)
+        self.assertIn("\x1b[29;28H" + iv.MUTED_FG + "2 / 3", out)
+        self.assertEqual(out.count(iv.MUTED_FG + "╭─────╮"), 2)
+        self.assertIn(iv.MUTED_FG + "╭──────────╮", out)
+        self.assertIn(iv.BRIGHT + "  ❯  ", out)
+        self.assertNotIn(iv.HOVER, out)
+        self.assertTrue(out.endswith("\x1b]22;default\x1b\\"))
+
+    def test_hover_lights_only_the_outline(self):
+        out = self.render("next")
+        self.assertIn("\x1b[28;36H" + iv.HOVER + "╭─────╮", out)
+        self.assertIn(iv.HOVER + "│" + iv.BRIGHT + "  ❯  " + iv.HOVER + "│", out)
+        self.assertIn("\x1b[30;36H" + iv.HOVER + "╰─────╯", out)
+        self.assertEqual(out.count(iv.HOVER + "╭"), 1)
+        self.assertNotIn("48;2;", out)                         # no background fill
+        self.assertTrue(out.endswith("\x1b]22;pointer\x1b\\"))
+
+    def test_hovered_image_lights_nothing_but_shows_a_hand(self):
+        out = self.render("image")
+        self.assertNotIn(iv.HOVER, out)
+        self.assertTrue(out.endswith("\x1b]22;pointer\x1b\\"))
+
+    def test_hovered_remove_red_outline(self):
+        out = self.render("remove")
+        self.assertIn(iv.HOVER_REMOVE + "╭──────────╮", out)
+        self.assertIn(iv.MUTED_FG + " x remove " + iv.HOVER_REMOVE, out)
+
+    def test_switched_off_arrow_dim(self):
+        self.assertIn("\x1b[28;18H" + iv.DIM + "╭─────╮", self.render(idx=0))
+
+    def test_no_counter_just_the_pointer(self):
+        self.assertEqual(iv.render_footer(None, [], 25, "image"), "\x1b]22;pointer\x1b\\")
+        self.assertEqual(iv.render_footer(None, [], 25, None), "\x1b]22;default\x1b\\")
 
 
 class Act(TempImages):
-    ZONES = {"prev": (21, 25), "next": (35, 39), "remove": (51, 58)}   # footer(1, 3, 60)
-
     def setUp(self):
         super().setUp()
         self.s = iv.Stack([self.a, self.b, self.c])
         self.s.idx = 1
 
-    def act(self, action, row=30):
-        return iv.act(self.s, action, self.ZONES, row)
+    def act(self, action):
+        return iv.act(self.s, action, BUTTONS, TOP)
 
     def test_prev_stops_at_first(self):
         self.assertEqual(self.act(("prev",)), "draw")
@@ -210,26 +282,35 @@ class Act(TempImages):
         self.assertEqual(self.s.idx, 2)
 
     def test_click_arrows(self):
-        self.assertEqual(self.act(("click", 37, 30)), "draw")   # ›
+        self.assertEqual(self.act(("click", 39, 29)), "draw")   # ❯
         self.assertEqual(self.s.idx, 2)
-        self.assertEqual(self.act(("click", 21, 30)), "draw")   # ‹, edge of its zone
+        self.assertEqual(self.act(("click", 18, 28)), "draw")   # ❮, corner of its box
         self.assertEqual(self.s.idx, 1)
 
-    def test_click_off_the_bottom_row_or_zones_ignored(self):
-        self.assertIsNone(self.act(("click", 37, 29)))
-        self.assertIsNone(self.act(("click", 30, 30)))          # the counter
+    def test_click_off_the_buttons_ignored(self):
+        self.assertIsNone(self.act(("click", 30, 29)))          # the counter
+        self.assertIsNone(self.act(("click", 5, 30)))
         self.assertEqual(self.s.idx, 1)
+
+    def test_click_on_the_image_asks_for_the_popup(self):
+        self.assertEqual(self.act(("click", 39, 27)), "popup")
+        self.assertEqual(self.act(("click", 1, 1)), "popup")
+        self.assertEqual((self.s.images, self.s.idx), ([self.a, self.b, self.c], 1))
 
     def test_click_remove(self):
-        self.assertEqual(self.act(("click", 51, 30)), "draw")
+        self.assertEqual(self.act(("click", 48, 30)), "draw")
         self.assertEqual(self.s.images, [self.a, self.c])
+
+    def test_move_changes_nothing(self):
+        self.assertIsNone(self.act(("move", 39, 29)))
+        self.assertEqual(self.s.idx, 1)
 
     def test_remove_key(self):
         self.assertEqual(self.act(("remove",)), "draw")
         self.assertEqual(self.s.images, [self.a, self.c])
 
     def test_removing_the_only_image_quits(self):
-        self.assertEqual(iv.act(iv.Stack([self.a]), ("remove",), self.ZONES, 30), "quit")
+        self.assertEqual(iv.act(iv.Stack([self.a]), ("remove",), BUTTONS, TOP), "quit")
 
     def test_quit(self):
         self.assertEqual(self.act(("quit",)), "quit")
@@ -383,6 +464,121 @@ class Pipe(unittest.TestCase):
         iv.close_fifo(self.fifo, r, keep)             # no error
 
 
+def write_gif_header(path, w, h):
+    with open(path, "wb") as f:
+        f.write(b"GIF89a" + struct.pack("<HH", w, h) + b"\x00" * 16)
+
+
+def write_jpeg_header(path, w, h):
+    """SOI, an APP0 segment, fill bytes, then a baseline frame header."""
+    app = b"JFIF\x00" + b"\x00" * 9
+    with open(path, "wb") as f:
+        f.write(b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", len(app) + 2) + app
+                + b"\xff\xff\xc0" + struct.pack(">HBHHB", 11, 8, h, w, 3) + b"\x00" * 9)
+
+
+class ImageSize(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = os.path.join(self._tmp.name, "img")
+
+    def test_png(self):
+        write_png(self.path, 7, 3)
+        self.assertEqual(iv.image_size(self.path), (7, 3, "png"))
+
+    def test_gif(self):
+        write_gif_header(self.path, 300, 200)
+        self.assertEqual(iv.image_size(self.path), (300, 200, "gif"))
+
+    def test_jpeg_after_other_segments(self):
+        write_jpeg_header(self.path, 1600, 900)
+        self.assertEqual(iv.image_size(self.path), (1600, 900, "jpg"))
+
+    def test_unknown_short_or_missing_is_none(self):
+        for data in (b"", b"png", b"\x89PNG\r\n\x1a\n", b"GIF89a", b"\xff\xd8\xff",
+                     b"\xff\xd8\xff\xda\x00\x02", b"\xff\xd8\xff\xe0\x00\x00", b"<svg/>"):
+            with open(self.path, "wb") as f:
+                f.write(data)
+            self.assertIsNone(iv.image_size(self.path), data)
+        self.assertIsNone(iv.image_size(self.path + "-missing"))
+
+    def test_zero_size_is_none(self):
+        write_gif_header(self.path, 0, 5)
+        self.assertIsNone(iv.image_size(self.path))
+
+
+def fake_herdr(folder):
+    """A herdr-app stand-in that appends its arguments, one per line, to calls.txt."""
+    path = os.path.join(folder, "herdr-app")
+    with open(path, "w") as f:
+        f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" >>"{folder}/calls.txt"\n')
+    os.chmod(path, 0o755)
+    return path
+
+
+class Popup(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = self._tmp.name
+        self.home = os.path.join(self.tmp, "home")
+        self.folder = os.path.join(self.home, iv.POPUP_DIR)
+        self.img = os.path.join(self.tmp, "plot.png")
+        write_png(self.img, 40, 30)
+        self.herdr = fake_herdr(self.tmp)
+
+    def calls(self):
+        with open(os.path.join(self.tmp, "calls.txt")) as f:
+            return f.read().splitlines()
+
+    def request(self):
+        with open(os.path.join(self.folder, "request.json")) as f:
+            return json.load(f)
+
+    def popup(self, path=None):
+        """popup(), then wait for its herdr-app."""
+        proc = iv.popup(path or self.img, self.home, self.herdr)
+        if proc:
+            self.assertEqual(proc.wait(5), 0)
+        return proc
+
+    def test_copies_the_image_writes_the_request_and_opens_the_mod(self):
+        self.assertIsNotNone(self.popup())
+        r = self.request()
+        self.assertRegex(r["file"], r"^popup-image/\d+\.png$")
+        self.assertEqual((r["w"], r["h"]), (40, 30))
+        with open(os.path.join(self.home, r["file"]), "rb") as a, open(self.img, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertEqual(self.calls(), ["do", "mod.open", '{"name": "image-pop"}'])
+
+    def test_keeps_only_the_newest_copy(self):
+        self.assertIsNotNone(self.popup())
+        first = self.request()["file"]
+        self.assertIsNotNone(self.popup())
+        second = self.request()["file"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(sorted(os.listdir(self.folder)), sorted(["request.json", second[len("popup-image/"):]]))
+
+    def test_unknown_format_does_nothing(self):
+        bad = os.path.join(self.tmp, "x.png")
+        with open(bad, "wb") as f:
+            f.write(b"png")
+        self.assertIsNone(self.popup(bad))
+        self.assertFalse(os.path.exists(self.home))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls.txt")))
+
+    def test_missing_command_is_none(self):
+        self.assertIsNone(iv.popup(self.img, self.home, os.path.join(self.tmp, "no-such-command")))
+
+    def test_app_home_from_the_environment_else_the_config_folder(self):
+        with mock.patch.dict(os.environ, {"HERDR_APP_HOME": "/x/home"}):
+            self.assertEqual(iv.app_home(), "/x/home")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HERDR_APP_HOME", None)
+            self.assertEqual(iv.app_home(), os.path.expanduser("~/.config/herdr-app"))
+
+
 class ParseArgs(unittest.TestCase):
     def test_single_image(self):
         self.assertEqual(iv.parse_args(["iv", "/a.png"]), ("view", None, ["/a.png"]))
@@ -445,12 +641,16 @@ class SendCommand(unittest.TestCase):
 
 
 class Viewer:
-    """The real viewer on a 24x80 pty."""
-    def __init__(self, *args):
+    """The real viewer on a 24x80 pty; home is its app home, with a fake herdr-app on PATH."""
+    def __init__(self, home, *args):
         self.master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 80, 48))
-        self.proc = subprocess.Popen([sys.executable, VIEWER, *args], stdin=slave,
-                                     stdout=slave, stderr=slave, start_new_session=True)
+        bin_dir = os.path.join(home, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        fake_herdr(bin_dir)
+        env = dict(os.environ, HERDR_APP_HOME=home, PATH=bin_dir + os.pathsep + os.environ["PATH"])
+        self.proc = subprocess.Popen([sys.executable, VIEWER, *args], stdin=slave, stdout=slave,
+                                     stderr=slave, start_new_session=True, env=env)
         os.close(slave)
         self.out = bytearray()
         threading.Thread(target=self._drain, daemon=True).start()
@@ -490,7 +690,7 @@ class ViewerProcess(unittest.TestCase):
         self.fifo = os.path.join(self.tmp, "sub", "v.fifo")
 
     def spawn(self, *args):
-        v = Viewer(*args)
+        v = Viewer(os.path.join(self.tmp, "app"), *args)
         self.addCleanup(v.stop)
         return v
 
@@ -517,9 +717,38 @@ class ViewerProcess(unittest.TestCase):
     def test_click_on_left_arrow_flips(self):
         v = self.spawn(self.a, self.b)
         self.assertTrue(v.shown(b"\x1b]2;b.png  2/2\x07"))
-        self.assertIn(b"\x1b[?1000h", v.out)                     # clicks reported
-        v.type(b"\x1b[<0;33;24M")                                # ‹ at col 33, row 24
+        self.assertIn(b"\x1b[?1003h", v.out)                     # clicks and motion reported
+        v.type(b"\x1b[<0;30;23M")                                # ❮ box: cols 28-34, rows 22-24
         self.assertTrue(v.shown(b"\x1b]2;a.png  1/2\x07"))
+
+    def test_hover_lights_a_button_and_leaving_unlights_it(self):
+        v = self.spawn(self.a, self.b)
+        self.assertTrue(v.shown(b"\x1b]2;b.png  2/2\x07"))
+        lit = (iv.HOVER + "╭─────╮").encode()
+        v.type(b"\x1b[<35;30;23M")
+        self.assertTrue(v.shown(lit))
+        self.assertTrue(v.shown(b"\x1b]22;pointer\x1b\\"))
+        mark = len(v.out)
+        v.type(b"\x1b[<35;5;23M")                                # bottom row, off the buttons
+        self.assertTrue(wait_for(lambda: b"\x1b]22;default\x1b\\" in v.out[mark:]))
+        self.assertNotIn(lit, v.out[mark:])
+
+    def test_click_on_the_image_opens_the_popup(self):
+        v = self.spawn(self.a, self.b)
+        self.assertTrue(v.shown(b"\x1b]2;b.png  2/2\x07"))
+        mark = len(v.out)
+        v.type(b"\x1b[<35;40;10M")                               # hover: a hand, no button lit
+        self.assertTrue(wait_for(lambda: b"\x1b]22;pointer\x1b\\" in v.out[mark:]))
+        self.assertNotIn(iv.HOVER.encode(), v.out[mark:])
+        v.type(b"\x1b[<0;40;10M")
+        home = os.path.join(self.tmp, "app")
+        calls = os.path.join(home, "bin", "calls.txt")
+        self.assertTrue(wait_for(lambda: os.path.exists(calls)))
+        with open(calls) as f:
+            self.assertEqual(f.read().splitlines(), ["do", "mod.open", '{"name": "image-pop"}'])
+        with open(os.path.join(home, iv.POPUP_DIR, "request.json")) as f:
+            self.assertEqual(json.load(f)["w"], 4)
+        self.assertIsNone(v.proc.poll())                         # still running
 
     def assert_signal_cleans_up(self, signum):
         v = self.spawn("--fifo", self.fifo, self.a)
@@ -528,7 +757,7 @@ class ViewerProcess(unittest.TestCase):
         v.proc.send_signal(signum)
         v.proc.wait(5)
         self.assertFalse(os.path.exists(self.fifo))
-        self.assertTrue(v.shown(b"\x1b[?1000l"))                 # mouse reporting off
+        self.assertTrue(v.shown(b"\x1b[?1003l"))                 # mouse reporting off
         self.assertEqual(iv.send(self.fifo, self.b), iv.NO_VIEWER)
 
     def test_hangup_removes_fifo_and_restores_terminal(self):
